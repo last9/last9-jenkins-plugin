@@ -3,8 +3,11 @@ package io.last9.jenkins.plugins.last9.collect;
 import hudson.EnvVars;
 import hudson.model.Run;
 import hudson.model.TaskListener;
+import hudson.scm.ChangeLogSet;
+import jenkins.scm.RunWithSCM;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.Assert.*;
@@ -102,5 +105,79 @@ public class ScmContextCollectorTest {
 
         assertNotNull(attrs);
         assertTrue(attrs.isEmpty());
+    }
+
+    @Test
+    public void normalizeSummaryCollapsesLinesAndTruncatesByCodePoints() {
+        assertEquals("", ScmContextCollector.normalizeSummary(null));
+        assertEquals("", ScmContextCollector.normalizeSummary("  \r\n\t\n "));
+        assertEquals(
+            "feat: deploy api; switch to pool v2; with canary",
+            ScmContextCollector.normalizeSummary("feat: deploy api\r\n\r\n  switch to pool v2  \nwith canary")
+        );
+
+        String exact = "a".repeat(ScmContextCollector.MAX_SUMMARY_CODE_POINTS);
+        assertEquals(exact, ScmContextCollector.normalizeSummary(exact));
+
+        String overLength = "é".repeat(ScmContextCollector.MAX_SUMMARY_CODE_POINTS + 10);
+        String truncated = ScmContextCollector.normalizeSummary(overLength);
+        assertEquals(ScmContextCollector.MAX_SUMMARY_CODE_POINTS, truncated.codePointCount(0, truncated.length()));
+        assertTrue(truncated.endsWith("\u2026"));
+        assertEquals("é".repeat(ScmContextCollector.MAX_SUMMARY_CODE_POINTS - 1) + "\u2026", truncated);
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public void extractsSummaryFromChangeSetsAndPrefersOverEnvVars() throws Exception {
+        Run<?, ?> run = mock(Run.class, withSettings().extraInterfaces(RunWithSCM.class));
+        TaskListener listener = mock(TaskListener.class);
+
+        EnvVars env = new EnvVars();
+        env.put("CHANGE_TITLE", "PR title should lose to change set");
+        env.put("GIT_COMMIT_MSG", "Commit msg should lose to change set");
+        when(run.getEnvironment(listener)).thenReturn(env);
+
+        ChangeLogSet.Entry first = mock(ChangeLogSet.Entry.class);
+        when(first.getMsg()).thenReturn("feat: add retry\n\nwith backoff");
+        ChangeLogSet.Entry second = mock(ChangeLogSet.Entry.class);
+        when(second.getMsg()).thenReturn("fix: handle timeout");
+
+        ChangeLogSet changeSet = mock(ChangeLogSet.class);
+        when(changeSet.iterator()).thenAnswer(invocation -> List.of(first, second).iterator());
+        when(((RunWithSCM) run).getChangeSets()).thenReturn(List.of(changeSet));
+
+        Map<String, String> attrs = collector.collect(run, listener);
+
+        assertEquals("feat: add retry; with backoff; fix: handle timeout", attrs.get("summary"));
+    }
+
+    @Test
+    public void fallsBackToChangeTitleThenGitCommitMsg() throws Exception {
+        Run<?, ?> runWithTitle = mock(Run.class);
+        TaskListener listener = mock(TaskListener.class);
+        EnvVars titleEnv = new EnvVars();
+        titleEnv.put("CHANGE_TITLE", "Upgrade checkout service\n");
+        titleEnv.put("GIT_COMMIT_MSG", "ignored when title present");
+        when(runWithTitle.getEnvironment(listener)).thenReturn(titleEnv);
+
+        assertEquals("Upgrade checkout service", collector.collect(runWithTitle, listener).get("summary"));
+
+        Run<?, ?> runWithCommitMsg = mock(Run.class);
+        EnvVars commitEnv = new EnvVars();
+        commitEnv.put("GIT_COMMIT_MSG", "fix: pool leak\r\nDetails");
+        when(runWithCommitMsg.getEnvironment(listener)).thenReturn(commitEnv);
+
+        assertEquals("fix: pool leak; Details", collector.collect(runWithCommitMsg, listener).get("summary"));
+    }
+
+    @Test
+    public void omitsSummaryWhenNoChangeSetOrEnvSummaryPresent() throws Exception {
+        Run<?, ?> run = mock(Run.class);
+        TaskListener listener = mock(TaskListener.class);
+        when(run.getEnvironment(listener)).thenReturn(new EnvVars());
+
+        Map<String, String> attrs = collector.collect(run, listener);
+
+        assertFalse(attrs.containsKey("summary"));
     }
 }

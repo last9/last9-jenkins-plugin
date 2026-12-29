@@ -165,6 +165,7 @@ These are wired up automatically:
 | `scm_branch` | `$GIT_BRANCH` |
 | `scm_url` | `$GIT_URL` |
 | `scm_author` | `$GIT_AUTHOR_NAME` |
+| `summary` | build change set messages, else `$CHANGE_TITLE`, else `$GIT_COMMIT_MSG`; lines joined with `; `, capped at 512 characters |
 | `jenkins_job_name` | build metadata |
 | `jenkins_build_number` | build metadata |
 | `jenkins_build_url` | build metadata |
